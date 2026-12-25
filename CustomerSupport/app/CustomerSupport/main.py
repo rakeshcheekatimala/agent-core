@@ -1,6 +1,8 @@
 from strands import Agent, tool
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from model.load import load_model
+from memory.session import get_memory_session_manager
+
 
 app = BedrockAgentCoreApp()
 log = app.logger
@@ -82,10 +84,30 @@ Always use tools to get accurate, up-to-date information rather than guessing.""
         )
     return _agent
 
+def get_or_create_agent(session_id, user_id):
+    # One agent per (session, user): each has its own Memory session manager,
+    # so a request can never be served by another user's agent.
+    key = (session_id, user_id)
+    if key not in _agents:
+        _agents[key] = Agent(
+            model=load_model(),
+            session_manager=get_memory_session_manager(session_id, user_id),
+            system_prompt=SYSTEM_PROMPT,
+            tools=tools
+        )
+    return _agents[key]
+
+
 @app.entrypoint
 async def invoke(payload, context):
     log.info("Invoking Agent.....")
-    agent = get_or_create_agent()
+    session_id = context.session_id
+    user_id = context.request_headers['x-amzn-bedrock-agentcore-runtime-custom-user-id']
+
+    if not session_id or not user_id:
+        raise ValueError("session_id and user_id are required. Pass --session-id and --user-id when invoking.")
+
+    agent = get_or_create_agent(session_id, user_id)
     stream = agent.stream_async(payload.get("prompt"))
     async for event in stream:
         if "data" in event and isinstance(event["data"], str):
